@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>🍀 Marble Roulette </title>
+<style>
+  body {
+    margin: 0;
+    background: #000;
+    color: white;
+    font-family: 'Noto Sans KR', sans-serif;
+    user-select: none;
+  }
+  #container {
+    display: flex;
+    height: 100vh;
+  }
+  #leftPanel {
+    width: 320px;
+    background: #222;
+    padding: 12px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  textarea {
+    flex-grow: 1;
+    width: 100%;
+    resize: none;
+    font-size: 16px;
+    background: #111;
+    color: #eee;
+    border: none;
+    padding: 8px;
+    border-radius: 4px;
+  }
+  button {
+    font-size: 16px;
+    padding: 10px;
+    background: #007bff;
+    border: none;
+    border-radius: 4px;
+    color: white;
+    cursor: pointer;
+  }
+  button:disabled {
+    background: #555;
+    cursor: default;
+  }
+  #centerPanel {
+    flex-grow: 1;
+    background: #000;
+    position: relative;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #rightPanel {
+    width: 180px;
+    background: #111;
+    padding: 12px;
+    box-sizing: border-box;
+    overflow-y: auto;
+    font-size: 14px;
+  }
+  #rightPanel h3 {
+    margin-top: 0;
+    margin-bottom: 12px;
+    font-weight: 600;
+  }
+  #rightPanel ul {
+    list-style: none;
+    padding-left: 0;
+    margin: 0;
+  }
+  #rightPanel li {
+    padding: 4px 6px;
+    border-bottom: 1px solid #222;
+  }
+  #adminPanel {
+    background: #333;
+    padding: 10px;
+    font-size: 14px;
+    margin-top: 10px;
+    border-radius: 4px;
+    display: none;
+  }
+  #adminPanel label {
+    display: block;
+    margin-bottom: 6px;
+  }
+  #adminPanel select {
+    width: 100%;
+    font-size: 14px;
+    padding: 6px;
+    margin-bottom: 8px;
+  }
+  #adminToggleNote {
+    font-size: 12px;
+    color: #666;
+    margin-top: 6px;
+  }
+</style>
+</head>
+<body>
+
+<div id="container">
+  <div id="leftPanel">
+    <label for="inputNames">이름들을 입력하세요<br>(ex: 짱구*5, 짱아*10, 봉미선*3)</label>
+    <textarea id="inputNames" placeholder="이름*수량, 콤마나 줄바꿈으로 구분"></textarea>
+    <button id="btnShuffle">섞기</button>
+    <button id="btnStart" disabled>시작</button>
+    <div id="adminPanel">
+      <label>관리자 모드: 당첨자 지정</label>
+      <select id="fixedSelect"></select>
+      <button id="btnSetFixed">지정 결과</button>
+      <button id="btnSetRandom">랜덤 모드</button>
+    </div>
+    <div id="adminToggleNote">관리자 모드 토글: Shift + A</div>
+  </div>
+
+  <div id="centerPanel">
+    <canvas id="plinkoCanvas"></canvas>
+  </div>
+
+  <div id="rightPanel">
+    <h3>당첨 순서</h3>
+    <ul id="winnerList"></ul>
+  </div>
+</div>
+
+<script>
+(() => {
+  // 캔버스 셋업
+  const canvas = document.getElementById('plinkoCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // 사이즈 동기화
+  function resizeCanvas() {
+    canvas.width = canvas.clientWidth * devicePixelRatio;
+    canvas.height = canvas.clientHeight * devicePixelRatio;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(devicePixelRatio, devicePixelRatio);
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // UI
+  const inputNames = document.getElementById('inputNames');
+  const btnShuffle = document.getElementById('btnShuffle');
+  const btnStart = document.getElementById('btnStart');
+  const winnerList = document.getElementById('winnerList');
+  const adminPanel = document.getElementById('adminPanel');
+  const fixedSelect = document.getElementById('fixedSelect');
+  const btnSetFixed = document.getElementById('btnSetFixed');
+  const btnSetRandom = document.getElementById('btnSetRandom');
+
+  // 게임 데이터
+  let items = [];
+  let marbleQueue = [];
+  let winners = [];
+  let fixedMode = false;
+  let fixedOrder = [];
+
+  // Plinko 설정
+  const pinRows = 7;
+  const slotCount = 9;
+  const slotWidth = 50;
+  const pinRadius = 5;
+
+  // 마블 클래스
+  class Marble {
+    constructor(name, targetSlot = null) {
+      this.name = name;
+      this.x = canvas.width / (2 * devicePixelRatio);
+      this.y = 30;
+      this.radius = 10;
+      this.vx = 0;
+      this.vy = 4;
+      this.falling = true;
+      this.targetSlot = targetSlot;
+      this.row = 0;
+      this.path = [];
+    }
+
+    update() {
+      if (!this.falling) return;
+      this.y += this.vy;
+
+      // 핀 줄 구간 통과시 좌우 이동 처리
+      const pinAreaTop = 70;
+      const pinAreaBottom = pinAreaTop + pinRows * 50;
+
+      if (this.y > pinAreaTop && this.y < pinAreaBottom) {
+        const currentRow = Math.floor((this.y - pinAreaTop) / 50);
+        if (currentRow !== this.row) {
+          this.row = currentRow;
+          // 핀 줄마다 튕기면서 좌우 이동
+          let offset = currentRow % 2 === 0 ? 0 : 25;
+          let col = Math.floor((this.x - offset) / 50);
+
+          if (this.targetSlot !== null) {
+            if (col < this.targetSlot) this.vx += 1.2;
+            else if (col > this.targetSlot) this.vx -= 1.2;
+            else this.vx += Math.random() < 0.5 ? -1 : 1;
+          } else {
+            this.vx += Math.random() < 0.5 ? -1 : 1;
+          }
+          if (this.vx > 8) this.vx = 8;
+          if (this.vx < -8) this.vx = -8;
+        }
+      }
+
+      // 벽 충돌 처리
+      if (this.x < this.radius) {
+        this.x = this.radius;
+        this.vx *= -0.7;
+      }
+      if (this.x > canvas.width / devicePixelRatio - this.radius) {
+        this.x = canvas.width / devicePixelRatio - this.radius;
+        this.vx *= -0.7;
+      }
+
+      this.x += this.vx;
+
+      // 바닥 도착 처리
+      if (this.y >= canvas.height / devicePixelRatio - 40 - this.radius) {
+        this.falling = false;
+        this.vy *= -0.3;
+        this.vx *= 0.3;
+        if (Math.abs(this.vy) < 0.5) {
+          const finalSlot = Math.min(
+            Math.floor(this.x / slotWidth),
+            slotCount - 1
+          );
+          finishMarble(this, finalSlot);
+        }
+      }
+    }
+
+    draw() {
+      ctx.beginPath();
+      ctx.fillStyle = "#e74c3c";
+      ctx.shadowColor = "rgba(0,0,0,0.7)";
+      ctx.shadowBlur = 4;
+      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      // 이름 표시
+      ctx.fillStyle = "#fff";
+      ctx.font = "10px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(this.name, this.x, this.y + 4);
+    }
+  }
+
+  // 핀 그리기
+  function drawPins() {
+    const pinAreaTop = 70;
+    for (let row = 0; row < pinRows; row++) {
+      let y = pinAreaTop + row * 50;
+      let offset = row % 2 === 0 ? 0 : 25;
+      for (let col = 0; col < slotCount; col++) {
+        let x = col * 50 + offset + 25;
+        ctx.beginPath();
+        ctx.fillStyle = "#3498db";
+        ctx.shadowColor = "rgba(0,0,0,0.8)";
+        ctx.shadowBlur = 4;
+        ctx.arc(x, y, pinRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+    }
+  }
+
+  // 슬롯 그리기
+  function drawSlots() {
+    const baseY = canvas.height / devicePixelRatio - 40;
+    for (let i = 0; i <= slotCount; i++) {
+      ctx.beginPath();
+      ctx.strokeStyle = "#777";
+      ctx.lineWidth = 2;
+      ctx.moveTo(i * slotWidth, baseY);
+      ctx.lineTo(i * slotWidth, baseY + 40);
+      ctx.stroke();
+    }
+  }
+
+  // 마블 떨어뜨리기 시작
+  function startDrop() {
+    if (marbleQueue.length === 0) return;
+    if (animating) return;
+
+    winnerList.innerHTML = "";
+    winners = [];
+
+    let delay = 0;
+    for (let i = 0; i < marbleQueue.length; i++) {
+      const name = marbleQueue[i];
+      const targetSlot =
+        fixedMode && fixedOrder.length > i ? fixedOrder[i] : null;
+      setTimeout(() => {
+        balls.push(new Marble(name, targetSlot));
+        if (!animating) animate();
+      }, delay);
+      delay += 1200; // 1.2초 간격으로 한 개씩 떨어뜨림
+    }
+  }
+
+  // 마블 떨어지는 공 리스트
+  let balls = [];
+  let animating = false;
+
+  // 애니메이션 루프
+  function animate() {
+    animating = true;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawSlots();
+    drawPins();
+    balls.forEach((ball) => {
+      ball.update();
+      ball.draw();
+    });
+    // 구슬 모두 멈추면 애니 종료
+    if (balls.every((b) => !b.falling)) {
+      animating = false;
+      balls = [];
+    } else {
+      requestAnimationFrame(animate);
+    }
+  }
+
+  // 당첨 확정 시 처리
+  function finishMarble(ball, slot) {
+    winners.push({ name: ball.name, slot });
+    const li = document.createElement("li");
+    li.textContent = `${winners.length}. ${ball.name} (#${slot + 1})`;
+    li.style.color = `hsl(${(slot * 360) / slotCount}, 70%, 70%)`;
+    winnerList.appendChild(li);
+  }
+
+  // 항목 파싱 (짱구*5, 짱아*10)
+  function parseInput(raw) {
+    let res = [];
+    let parts = raw
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    parts.forEach((part) => {
+      let match = part.match(/^(.+?)(?:\*(\d+))?$/);
+      if (match) {
+        let name = match[1];
+        let count = parseInt(match[2] || "1", 10);
+        for (let i = 0; i < count; i++) {
+          res.push(name);
+        }
+      }
+    });
+    return res;
+  }
+
+  // 섞기 버튼
+  btnShuffle.onclick = () => {
+    items = parseInput(inputNames.value);
+    if (items.length === 0) {
+      alert("항목을 입력하세요!");
+      btnStart.disabled = true;
+      return;
+    }
+    shuffleArray(items);
+    marbleQueue = items.slice();
+    winners = [];
+    winnerList.innerHTML = "";
+    btnStart.disabled = false;
+    updateFixedSelect();
+    alert("목록이 저장되고 섞였습니다!");
+  };
+
+  // 섞기 함수 (Fisher-Yates)
+  function shuffleArray(array) {
+    for (let i = array.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [array[i], array[j]] = [array[j], array[i]];
+    }
+  }
+
+  // 시작 버튼
+  btnStart.onclick = () => {
+    if (marbleQueue.length === 0) {
+      alert("먼저 섞기 버튼을 눌러주세요.");
+      return;
+    }
+    startDrop();
+  };
+
+  // 관리자 모드 토글 (Shift + A)
+  document.addEventListener("keydown", (e) => {
+    if (e.shiftKey && e.key.toLowerCase() === "a") {
+      if (adminPanel.style.display === "none" || adminPanel.style.display === "") {
+        adminPanel.style.display = "block";
+        updateFixedSelect();
+      } else {
+        adminPanel.style.display = "none";
+      }
+    }
+  });
+
+  // 관리자 당첨자 지정 선택박스 갱신
+  function updateFixedSelect() {
+    fixedSelect.innerHTML = "";
+    const uniqueNames = [...new Set(items)];
+    uniqueNames.forEach((name) => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      fixedSelect.appendChild(option);
+    });
+  }
+
+  // 지정 결과 버튼
+  btnSetFixed.onclick = () => {
+    fixedMode = true;
+    fixedOrder = [];
+    // 당첨 순서 지정 (이름만으로)
+    // 여기서는 임시로 지정 슬롯 번호 0~n 순서대로 지정
+    // 실제로는 사용자 입력 받거나 관리자가 배열 수정 가능하게 확장 가능
+    // 지금은 모두 첫 슬롯(0)으로 지정해 테스트용입니다.
+    marbleQueue.forEach(() => fixedOrder.push(0));
+    alert("🎯 결과 지정 모드로 설정되었습니다.\n(현재 모두 첫 슬롯으로 지정)");
+  };
+
+  // 랜덤 모드 버튼
+  btnSetRandom.onclick = () => {
+    fixedMode = false;
+    fixedOrder = [];
+    alert("🔄 랜덤 모드로 설정되었습니다.");
+  };
+})();
+</script>
+
+</body>
+</html>
